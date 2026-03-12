@@ -1,0 +1,48 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+  prometheus:
+    config:
+      global:
+        scrape_interval: 15s
+        scrape_timeout: 10s
+      scrape_configs:
+        - job_name: pipeline-metrics-bridge
+          static_configs:
+            - targets:
+                - pipeline-metrics-bridge:9109
+        - job_name: otel-collector
+          static_configs:
+            - targets:
+                - 0.0.0.0:8888
+
+processors:
+  batch:
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:9464
+
+service:
+  extensions:
+    - health_check
+  pipelines:
+    metrics:
+      receivers:
+        - otlp
+        - prometheus
+      processors:
+        - batch
+      exporters:
+        - prometheus
+  telemetry:
+    metrics:
+      address: 0.0.0.0:8888

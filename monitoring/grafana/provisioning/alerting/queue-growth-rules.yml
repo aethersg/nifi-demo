@@ -1,0 +1,67 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: nifi_queue_alerts
+    folder: NiFi Demo
+    interval: 1m
+    rules:
+      - uid: nifi_queue_growth
+        title: Queue backlog growing quickly
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              # Alert per queue when backlog growth is both sharp and still
+              # present. The second clause suppresses noisy one-sample spikes.
+              expr: (clamp_min(delta(nifi_amount_items_queued{component_type="Connection",parent_id!=""}[5m]), 0) > 25) and (nifi_amount_items_queued{component_type="Connection",parent_id!=""} > 25)
+              instant: true
+              intervalMs: 1000
+              legendFormat: __auto
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: B
+              type: classic_conditions
+        noDataState: OK
+        execErrState: Alerting
+        for: 2m
+        annotations:
+          description: NiFi connection queue depth increased by more than 25 FlowFiles in the last 5 minutes and the queue is still above 25 items.
+          summary: Queue {{ $labels.source_name }} -> {{ $labels.destination_name }} is growing quickly
+        labels:
+          component: nifi
+          severity: warning
+          signal: queue_growth
+        isPaused: false

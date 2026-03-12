@@ -1,0 +1,151 @@
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: infra/postgres/Dockerfile
+    container_name: nifi-demo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nifi_demo}
+      POSTGRES_USER: ${POSTGRES_USER:-nifi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nifi_demo_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nifi} -d ${POSTGRES_DB:-nifi_demo}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  nifi:
+    build:
+      context: .
+      dockerfile: infra/nifi/Dockerfile
+      args:
+        NIFI_VERSION: ${NIFI_VERSION:-2.8.0}
+    container_name: nifi
+    restart: unless-stopped
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_USERNAME:-admin}
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:-NiFiDemo123456!}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-nifi_demo}
+      POSTGRES_USER: ${POSTGRES_USER:-nifi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nifi_demo_password}
+      NIFI_WEB_HTTPS_PORT: 8443
+      NIFI_WEB_HTTPS_HOST: 0.0.0.0
+      NIFI_WEB_PROXY_HOST: localhost:8443,nifi:8443
+      NIFI_SENSITIVE_PROPS_KEY: nifi-demo-sensitive-key
+      NIFI_JVM_HEAP_INIT: 1g
+      NIFI_JVM_HEAP_MAX: 1g
+    ports:
+      - "8443:8443"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -k -s https://localhost:8443/nifi-api/flow/about >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+    volumes:
+      - nifi_state:/opt/nifi/nifi-current/state
+      - nifi_database_repo:/opt/nifi/nifi-current/database_repository
+      - nifi_flowfile_repo:/opt/nifi/nifi-current/flowfile_repository
+      - nifi_content_repo:/opt/nifi/nifi-current/content_repository
+      - nifi_provenance_repo:/opt/nifi/nifi-current/provenance_repository
+      - ./scripts:/opt/nifi/demo-scripts:ro
+
+  pipeline-metrics-bridge:
+    build:
+      context: .
+      dockerfile: monitoring/pipeline-metrics-bridge/Dockerfile
+    container_name: nifi-demo-pipeline-metrics-bridge
+    restart: unless-stopped
+    environment:
+      NIFI_BASE_URL: https://nifi:8443
+      NIFI_USERNAME: ${NIFI_USERNAME:-admin}
+      NIFI_PASSWORD: ${NIFI_PASSWORD:-NiFiDemo123456!}
+      NIFI_VERIFY_TLS: "false"
+      NIFI_HOST_HEADER: localhost:8443
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-nifi_demo}
+      POSTGRES_USER: ${POSTGRES_USER:-nifi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nifi_demo_password}
+      BRIDGE_PORT: 9109
+      NIFI_METRICS_CACHE_TTL_SECONDS: ${NIFI_METRICS_CACHE_TTL_SECONDS:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nifi:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9109/healthz').read()\""]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.93.0
+    container_name: nifi-demo-otel-collector
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    depends_on:
+      pipeline-metrics-bridge:
+        condition: service_healthy
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./monitoring/otel-collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: nifi-demo-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    depends_on:
+      otel-collector:
+        condition: service_started
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: nifi-demo-grafana
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_started
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USERNAME:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-GrafanaDemo123456!}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+
+volumes:
+  postgres_data:
+  nifi_state:
+  nifi_database_repo:
+  nifi_flowfile_repo:
+  nifi_content_repo:
+  nifi_provenance_repo:
+  prometheus_data:
+  grafana_data:
